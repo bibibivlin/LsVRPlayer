@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using NUnit.Framework;
+using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -115,13 +116,67 @@ namespace VRPlayer.Tests
             SliderFor("字幕距离").value=.7f;
             Assert.That(settings.subtitleDistance,Is.EqualTo(.7f));
             Assert.That(settings.subtitleStyle.textColor,Is.Not.EqualTo(Color.yellow));
+            void Mode(string label)=>ui.Canvas.GetComponentsInChildren<Button>().Single(b=>b.name==Localization.T(label)).onClick.Invoke();
+            Mode("自动适配（实验性）");
+            Mode("在 VR 字幕旁显示测距");
+            Assert.That(new PlayerStore(path).Settings.showCaptionDepthReadout,Is.True);
+            Assert.That(SliderFor("字幕距离"),Is.Null);
+            Assert.That(ui.Canvas.GetComponentsInChildren<Button>().Any(b=>b.name==Localization.T("+0.01 米")),Is.False);
+            app.SetFixedCaptionDistance(5);
+            Assert.That(new PlayerStore(path).Settings.automaticCaptionDepth,Is.True);
+            Assert.That(app.CaptionDepthStatus,Does.Contain("单眼"));
+            SliderFor("视觉高度").value=-1.2f;
+            Mode("固定距离");
+            Assert.That(settings.showCaptionDepthReadout,Is.True);
+            Mode("在 VR 字幕旁显示测距");
+            Assert.That(new PlayerStore(path).Settings.showCaptionDepthReadout,Is.False);
+            Assert.That(SliderFor("字幕距离").value,Is.EqualTo(.7f));
+            Assert.That(SliderFor("视觉高度").value,Is.EqualTo(-1.2f));
+            Assert.That(new PlayerStore(path).Settings.automaticCaptionDepth,Is.False);
 
+            Mode("自动适配（实验性）");
             app.ChangeFormat(view=>view.projection=Projection.Flat);
             Call(ui,"Update");
             Assert.That(SliderFor("字幕距离"),Is.Null);
+            Assert.That(settings.automaticCaptionDepth,Is.True);
+            Assert.That(ui.Canvas.GetComponentsInChildren<Button>().Any(b=>b.name==Localization.T("自动适配（实验性）")),Is.False);
+            Assert.That(app.CaptionDepthStatus,Is.EqualTo("平面字幕随视频画面显示。"));
             Assert.That(SliderFor("字幕大小").value,Is.EqualTo(65));
             Assert.That(SliderFor("上下位置").value,Is.EqualTo(.6f));
             Assert.That(settings.flatSubtitles.style.textColor,Is.EqualTo(Color.yellow));
+        }
+
+        [Test]
+        public void CaptionDistanceModesHaveEqualWidthAndExplainTheExperimentInEveryLanguage()
+        {
+            var previous=Localization.Preference;
+            try
+            {
+                app.ChangeFormat(view=>view.projection=Projection.Equirect180);
+                ui.SelectTab("字幕");
+                Field<RectTransform>(ui,"subtitleNavigation").GetComponentsInChildren<Button>()
+                    .Single(button=>button.name=="位置").onClick.Invoke();
+                foreach (var (language,mode) in new[]
+                {
+                    (AppLanguage.Chinese,"自动适配（实验性）"),
+                    (AppLanguage.English,"Adaptive (experimental)"),
+                    (AppLanguage.Japanese,"自動調整（試験的機能）")
+                })
+                {
+                    app.Store.Settings.language=language;
+                    ui.RefreshLanguage();
+                    var labels=ui.Canvas.GetComponentsInChildren<TextMeshProUGUI>();
+                    var button=labels.Single(label=>label.text==mode);
+                    var fixedButton=labels.Single(label=>label.text==Localization.T("固定距离"));
+                    var hint=labels.Single(label=>label.text==Localization.T("部分片源的估距可能波动，观看不适时可切回固定距离。"));
+                    Assert.That(button.rectTransform.rect.width,Is.EqualTo(fixedButton.rectTransform.rect.width),language.ToString());
+                    Assert.That(button.preferredWidth,Is.LessThanOrEqualTo(button.rectTransform.rect.width),language.ToString());
+                    Assert.That(hint.preferredWidth,Is.LessThanOrEqualTo(hint.rectTransform.rect.width),language.ToString());
+                    if (language!=AppLanguage.Chinese) Assert.That(hint.text,Does.Not.Contain("部分片源"));
+                    Assert.That(app.Store.Settings.automaticCaptionDepth,Is.False);
+                }
+            }
+            finally { Localization.SetLanguage(previous); }
         }
         private EmbyBrowserUI ArtworkLibrary()
         {

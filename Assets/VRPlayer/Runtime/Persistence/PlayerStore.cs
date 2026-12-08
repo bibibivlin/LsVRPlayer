@@ -29,6 +29,8 @@ namespace VRPlayer
         public float mainPanelDistance=2;
         public float mainPanelScale=1;
         public bool autoLoadSubtitles;
+        public bool automaticCaptionDepth;
+        public bool showCaptionDepthReadout;
         public FormatDetectionMode formatDetection=FormatDetectionMode.Enhanced;
         public RenderQuality renderQuality=RenderQuality.High;
         public CinemaBackgroundSettings background=new CinemaBackgroundSettings();

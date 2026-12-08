@@ -77,7 +77,9 @@ namespace VRPlayer
                     case "emby-filter":app.OpenEmbyCategory(command.name,command.uri,command.subtitle??"");break;
                     case "emby-search":app.SearchEmbyLibrary(command.subtitle??"");break;
                     case "quality":app.RenderQuality.Select((RenderQuality)Mathf.Clamp(command.preset,0,2));break;
-                    case "caption-settings":app.Store.Settings.subtitleDistance=Mathf.Clamp(command.distance,.1f,6);app.Store.Settings.subtitleSize=command.size;app.Store.Settings.subtitleOffset=command.offset;app.Store.Settings.subtitleStyle=SubtitleStyle.Preset(command.preset);break;
+                    case "caption-settings":app.SetFixedCaptionDistance(command.distance);app.Store.Settings.subtitleSize=command.size;app.Store.Settings.subtitleOffset=command.offset;app.Store.Settings.subtitleStyle=SubtitleStyle.Preset(command.preset);break;
+                    case "caption-depth":app.SetAutomaticCaptionDepth(command.flag);break;
+                    case "caption-follow":app.Store.Settings.subtitleFollow=command.flag;break;
                     case "scan":app.ShowServers();break;
                     case "stop-scan":app.StopDiscovery();break;
                     case "shares":_ = InspectShares(new SmbServer{host=command.host,port=command.port,username=command.username??"",password=command.password??""});break;

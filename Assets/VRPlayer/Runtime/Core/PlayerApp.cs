@@ -57,11 +57,25 @@ namespace VRPlayer
         public bool AssSubtitlesSelected=>assDocument!=null||SubtitleFormat.IsAss(Current?.subtitle??"")||(Backend?.Snapshot.tracks??Array.Empty<MediaTrack>()).Any(t=>t.type==3&&t.codec=="text/x-ssa"&&Current?.subtitle=="track:"+t.id);
         private void ClearSubtitleDocuments()
         {
+            captionDepth?.Reset();
             subtitleDocument=null;assDocument=null;assRenderer.SetDocument(null);Presenter?.ClearSubtitleOverlay();
             caption?.SetText("",Store.Settings.subtitleSize,Store.Settings.subtitleStyle);
         }
         private void InvalidateAssFrame(){assRenderer.Invalidate();if(AssSubtitlesSelected)Presenter?.ClearSubtitleOverlay();}
         private CaptionPresenter caption;
+        private CaptionDepthSession captionDepth;
+        public string CaptionDepthStatus => Store.Settings.automaticCaptionDepth
+            ? CaptionDepthSession.Unsupported(Presenter.Settings, AssSubtitlesSelected) ?? captionDepth?.Status ?? CaptionDepthSession.Waiting
+            : "固定距离";
+        public void SetAutomaticCaptionDepth(bool enabled)
+        {
+            if (Store.Settings.automaticCaptionDepth == enabled) return;
+            Store.Settings.automaticCaptionDepth = enabled; captionDepth?.Reset(); Store.Save();
+        }
+        public void SetFixedCaptionDistance(float value)
+        {
+            if (!Store.Settings.automaticCaptionDepth) Store.Settings.subtitleDistance = Mathf.Clamp(value,.1f,6);
+        }
         private Transform captionRoot;
         private bool ended,wasPresent,tracksRestored;
         private int previousState;
@@ -136,6 +150,14 @@ namespace VRPlayer
 #if DEVELOPMENT_BUILD || UNITY_EDITOR
                 timestampUtc=DateTime.UtcNow.ToString("O"),frame=Time.frameCount,fullVisible=UI.Visible,quickVisible=UI.Quick.Visible,loading=Loading,fullOffset=UI.FullOffset,fullCount=UI.FullCount,fullModal=UI.FullModal,fullQuery=UI.FullQuery,keyboardVisible=UI.KeyboardVisible,quickOffset=UI.Quick.BrowserOffset,
                 assSelected=AssSubtitlesSelected,assVisible=assRenderer.Texture!=null&&AssPresentation.Supported(Presenter.Settings.projection),assWidth=assRenderer.Texture!=null?assRenderer.Texture.width:0,assHeight=assRenderer.Texture!=null?assRenderer.Texture.height:0,assUploadedFrames=assRenderer.UploadedFrames,assPosition=assRenderer.RenderedPosition,assError=assRenderer.Error,
+                captionDepthAutomatic=Store.Settings.automaticCaptionDepth,
+                captionDepthTracking=captionDepth?.Active==true&&captionDepth.Placement.Tracking,
+                captionDepthDistance=caption.Text.Length>0?caption.DisplayDistance:0,
+                captionDepthOffset=captionDepth?.Active==true?captionDepth.Placement.Offset:0,captionDepthStatus=CaptionDepthStatus,
+                captionDepthSamples=captionDepth?.Samples??0,captionDepthMatches=captionDepth?.Matches??0,
+                captionDepthMainMs=captionDepth?.MainMilliseconds??0,captionDepthWorkerMs=captionDepth?.WorkerMilliseconds??0,
+                captionDepthForegroundInverse=captionDepth?.ForegroundInverse??-1,captionDepthSubjectInverse=captionDepth?.SubjectInverse??-1,
+                captionDepthReadout=caption.DepthReadoutText,
 #endif
             },true));}catch{} }
 #endif
@@ -143,32 +165,60 @@ namespace VRPlayer
         private string UpdateSubtitlePresentation(MediaSnapshot state)
         {
             bool current = Current != null && state.generation == Generation && Current.subtitleSelection != SubtitleSelection.Off;
-            bool flat = Presenter.Settings.projection == Projection.Flat;
+            var view = Presenter.Settings;
+            bool flat = view.projection == Projection.Flat;
+            bool assSelected = current && AssSubtitlesSelected;
             var android = Backend as AndroidMediaBackend;
             var activeAss = current ? assDocument : null;
             if (current && activeAss == null && android != null && Current.subtitle == "track:" + android.EmbeddedAssTrack)
                 activeAss = android.EmbeddedAss;
-            float aspect = Presenter.Settings.Aspect(state.width, state.height, state.pixelRatio);
+            float aspect = view.Aspect(state.width, state.height, state.pixelRatio);
             assRenderer.Tick(activeAss, flat && activeAss != null, android?.PresentationPosition ?? state.position, Current?.subtitleDelay ?? 0, aspect);
             if (assRenderer.Error.Length > 0) SetStatus(assRenderer.Error);
 
             string text = "";
-            if (current && !AssSubtitlesSelected)
+            int cueId = 0;
+            if (current && !assSelected)
             {
-                if (subtitleDocument != null) text = subtitleDocument.TextAt(state.position / 1000d, Current.subtitleDelay);
+                if (subtitleDocument != null) text = subtitleDocument.TextAt(state.position / 1000d, Current.subtitleDelay, out cueId);
                 else if (Current.subtitle.StartsWith("track:")) text = state.embeddedSubtitle ?? "";
             }
 
             var settings = Store.Settings;
             Presenter.UpdateSubtitles(text, assRenderer.Texture, settings.flatSubtitles, aspect);
             caption.SetText(flat ? "" : text, settings.subtitleSize, settings.subtitleStyle);
-            if (!flat && text.Length > 0) caption.Position(headCamera, Presenter.transform, settings);
+            UpdateVrCaption(view, settings, state, current, assSelected, cueId);
             return text;
+        }
+
+        private void UpdateVrCaption(ViewSettings view, UserSettings settings, MediaSnapshot state, bool current, bool assSelected, int cueId)
+        {
+            CaptionDepthSession session = null;
+            string unavailable = settings.automaticCaptionDepth ? CaptionDepthSession.Unsupported(view, assSelected) : null;
+            if (current && settings.automaticCaptionDepth && unavailable == null)
+            {
+                session = captionDepth ??= new CaptionDepthSession();
+                session.Tick(headCamera, Presenter.transform, caption, view, settings, Backend, state, cueId, HasFocus);
+            }
+            else if (captionDepth?.Active == true) captionDepth.Reset();
+
+            if (caption.Text.Length == 0) return;
+            caption.Position(headCamera, Presenter.transform, settings,
+                session?.Placement.Distance, session?.Placement.Offset ?? 0);
+            if (settings.showCaptionDepthReadout)
+            {
+                string status = settings.automaticCaptionDepth ? unavailable ?? session?.Status ?? CaptionDepthSession.Waiting : "固定距离";
+                caption.ShowDepthReadout(session?.ForegroundInverse ?? -1, status, headCamera, session?.SubjectInverse ?? -1);
+            }
+            else caption.HideDepthReadout();
         }
         [Serializable] private sealed class Diagnostic {public string cinemaHighlights;public float cinemaSubtitleBrightness;public bool cinemaComfortActive;public string backgroundMode;public float backgroundGray,backgroundFeather;public bool backgroundVisible;public MediaSnapshot snapshot;public int frames;public string projection,stereo,status,caption,subtitle,subtitleSelection,directory,source,formatDescription;public FormatDetectionResult format;public FrameAnalysis analysis;public int analysisAttempts,analysisValidFrames;public string analysisStatus;public float recognitionP95;public string[] subtitleCandidates;public float unityFps,renderScale;public int eyeWidth,eyeHeight,msaa;public string uiSurface,quickPopup,quickBrowserUri;public bool quickVolumeVisible,quickBrowserLoading,hasFocus,userPresent,presenceKnown;public int quickBrowserCount;public float volume,speed,panoramaZoom,distance,screenWidth,mainPanelDistance,mainPanelScale;
 #if DEVELOPMENT_BUILD || UNITY_EDITOR
             public string fullModal,fullQuery,timestampUtc;public bool keyboardVisible,fullVisible,quickVisible,loading;public int fullCount,frame;public float fullOffset,quickOffset;
             public bool assSelected,assVisible;public int assWidth,assHeight,assUploadedFrames;public long assPosition;public string assError;
+            public bool captionDepthAutomatic,captionDepthTracking;public string captionDepthStatus,captionDepthReadout;
+            public int captionDepthSamples,captionDepthMatches;public float captionDepthDistance,captionDepthOffset,captionDepthMainMs,captionDepthWorkerMs;
+            public float captionDepthForegroundInverse,captionDepthSubjectInverse;
 #endif
         }
         public void SetStatus(string value){Status=value;}
@@ -310,8 +360,14 @@ namespace VRPlayer
         }
         public void TogglePlay(){if(Backend==null||Current==null)return;if(Backend.Snapshot.playing)Pause();else Backend.Play();}
         public void Pause(){Backend?.Pause();if(embyPlayback!=null&&embyReportedStart)QueueEmbyReport("progress",Backend.Snapshot.position,true);SaveProgress();}
-        public void Seek(long milliseconds){if(Backend==null||Current==null||Backend.Snapshot.generation!=Generation||Backend.Snapshot.duration<=0)return;ended=false;long target=seekTarget.Absolute(milliseconds,Backend.Snapshot.duration,Time.unscaledTime);InvalidateAssFrame();Backend.Seek(target);}
-        public void Skip(int seconds){if(Backend==null||Current==null||Backend.Snapshot.generation!=Generation||Backend.Snapshot.duration<=0)return;var state=Backend.Snapshot;long target=seekTarget.Relative(state.position,seconds*1000L,state.duration,Time.unscaledTime);ended=false;InvalidateAssFrame();Backend.Seek(target);UI.ShowTransport((seconds<0?"快退":"快进")+" 10 秒 · "+TimeSpan.FromMilliseconds(target).ToString(@"hh\:mm\:ss"));}
+        private void SeekBackend(long target)
+        {
+            ended=false;InvalidateAssFrame();
+            if(captionDepth?.Active==true)captionDepth.Seek(target,Backend.RenderedFrames);
+            Backend.Seek(target);
+        }
+        public void Seek(long milliseconds){if(Backend==null||Current==null||Backend.Snapshot.generation!=Generation||Backend.Snapshot.duration<=0)return;SeekBackend(seekTarget.Absolute(milliseconds,Backend.Snapshot.duration,Time.unscaledTime));}
+        public void Skip(int seconds){if(Backend==null||Current==null||Backend.Snapshot.generation!=Generation||Backend.Snapshot.duration<=0)return;var state=Backend.Snapshot;long target=seekTarget.Relative(state.position,seconds*1000L,state.duration,Time.unscaledTime);SeekBackend(target);UI.ShowTransport((seconds<0?"快退":"快进")+" 10 秒 · "+TimeSpan.FromMilliseconds(target).ToString(@"hh\:mm\:ss"));}
         public void Next(int delta,bool inheritFormat=true)
         {
             if(Current==null||playlist.Count==0||delta==0)return;
@@ -425,6 +481,6 @@ namespace VRPlayer
         }
         private void OnApplicationPause(bool paused){HasFocus=!paused;if(paused){StopDiscovery();UI?.CancelSmbConnection();Pause();}else if(Source==FileSource.Smb&&UI!=null&&UI.CanDiscover)StartDiscovery();}
         private void OnApplicationFocus(bool focused){HasFocus=focused;if(!focused)Pause();else UI?.RefreshLanguage();}
-        private void OnDestroy(){FileLibrary.ReadPermissionRationale=null;SaveProgress();DisposeEmby();CancelStorageAccess();CancelFormatDetection();StopDiscovery();listing?.Cancel();subtitles?.Cancel();subtitleListing?.Cancel();thumbnails?.Dispose();assRenderer.Dispose();Backend?.Dispose();if(Presenter!=null)Destroy(Presenter.gameObject);if(captionRoot!=null)Destroy(captionRoot.gameObject);}
+        private void OnDestroy(){FileLibrary.ReadPermissionRationale=null;SaveProgress();DisposeEmby();CancelStorageAccess();CancelFormatDetection();StopDiscovery();listing?.Cancel();subtitles?.Cancel();subtitleListing?.Cancel();thumbnails?.Dispose();captionDepth?.Dispose();assRenderer.Dispose();Backend?.Dispose();if(Presenter!=null)Destroy(Presenter.gameObject);if(captionRoot!=null)Destroy(captionRoot.gameObject);}
     }
 }

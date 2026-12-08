@@ -41,11 +41,20 @@ namespace VRPlayer
             if(!double.TryParse("0."+parts[3],NumberStyles.Float,CultureInfo.InvariantCulture,out double fraction))return false;
             time=h*3600d+m*60+s+fraction;return true;
         }
-        public string TextAt(double mediaSeconds,double delay=0)
+        public string TextAt(double mediaSeconds,double delay=0) => TextAt(mediaSeconds,delay,out _);
+
+        public string TextAt(double mediaSeconds,double delay,out int cueId)
         {
             double time=mediaSeconds-delay;int low=0,high=Cues.Count;
             while(low<high){int mid=(low+high)/2;if(Cues[mid].Start<=time)low=mid+1;else high=mid;}
-            var active=new List<string>();for(int i=low-1;i>=0&&maximumEnd[i]>time;i--)if(Cues[i].End>time)active.Add(Cues[i].Text);
+            cueId=0;
+            var active=new List<string>();
+            for(int i=low-1;i>=0&&maximumEnd[i]>time;i--){
+                if(Cues[i].End<=time)continue;
+                active.Add(Cues[i].Text);
+                // Cue indices distinguish repeated text and changes to overlapping cues.
+                cueId=unchecked(cueId*31+i+1);
+            }
             active.Reverse();return string.Join("\n",active);
         }
     }
