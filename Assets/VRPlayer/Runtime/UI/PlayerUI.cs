@@ -52,6 +52,9 @@ namespace VRPlayer
         private CaptionPresenter preview,brightPreview;
         private PlaybackRecord subtitleSettingsVideo;
         private bool subtitleSettingsFlat,subtitleSettingsAss;
+        private TextMeshProUGUI depthStatusLabel;
+        private string depthStatusKey;
+        private bool subtitleSettingsAutomatic;
         private readonly List<Button> stylePresets=new List<Button>();
         private static readonly SubtitleStyle[] stylePresetValues={SubtitleStyle.Preset(0),SubtitleStyle.Preset(1),SubtitleStyle.Preset(2),SubtitleStyle.Preset(3)};
         private int stylePresetState=-2;
@@ -204,7 +207,12 @@ namespace VRPlayer
             }
             if(undoButton!=null)undoButton.gameObject.SetActive(removedFavorite!=null&&Time.unscaledTime<undoUntil);
             if(Visible&&tab=="字幕"&&subtitlePage!=0&&modal==""&&!keyboard.gameObject.activeSelf&&
-                (subtitleSettingsVideo!=app.Current||subtitleSettingsFlat!=(app.Presenter.Settings.projection==Projection.Flat)||subtitleSettingsAss!=app.AssSubtitlesSelected))Draw();
+                (subtitleSettingsVideo!=app.Current||subtitleSettingsFlat!=(app.Presenter.Settings.projection==Projection.Flat)||
+                subtitleSettingsAss!=app.AssSubtitlesSelected||(subtitlePage==1&&subtitleSettingsAutomatic!=app.Store.Settings.automaticCaptionDepth)))Draw();
+            if(Visible&&modal==""&&depthStatusLabel!=null){
+                string status=app.CaptionDepthStatus;
+                if(status!=depthStatusKey){depthStatusKey=status;depthStatusLabel.text=L.T(status);}
+            }
             if(preview!=null){
                 var style=app.Store.Settings.SubtitleStyleFor(subtitleSettingsFlat);
                 UpdateSubtitleStylePreview(style);
@@ -248,6 +256,7 @@ namespace VRPlayer
         {
             CancelPermissionNotice();
             if(content==null)return;RememberFileOffset();fileRowsReady=false;embyBrowser?.ReleasePanel();UiFactory.Clear(content);infoScroll=null;infoBody=null;infoCards=null;address=filter=null;fileList=null;subtitleList=null;preview=brightPreview=null;scanLabel=null;undoButton=null;fullSpeedSlider=null;fullSpeedNumber=null;modal="";
+            depthStatusLabel=null;
             if(returningDirectory&&filePositions.TryGetValue(CurrentFileViewKey,out var parentPosition))query=parentPosition.query;
             foreach(var pair in tabs)UiFactory.SetAccent(pair.Value,pair.Key==tab);
             subtitleNavigation.gameObject.SetActive(tab=="字幕");
@@ -433,6 +442,7 @@ namespace VRPlayer
                 subtitleSettingsVideo=app.Current;
                 subtitleSettingsFlat=app.Presenter.Settings.projection==Projection.Flat;
                 subtitleSettingsAss=app.AssSubtitlesSelected;
+                subtitleSettingsAutomatic=app.Store.Settings.automaticCaptionDepth;
                 UiFactory.Label(content,L.T(subtitleSettingsFlat?"平面字幕":"VR 字幕"),1048,0,280,56,24,TextAlignmentOptions.Right).color=UiTheme.Muted;
                 if(subtitlePage==1)DrawSubtitlePosition();
                 else if(subtitleSettingsAss)UiFactory.Label(content,L.T(subtitleSettingsFlat?"ASS 保留脚本样式和动画。":"ASS 仅支持平面视频，当前投影已暂停显示。"),24,100,1304,60,25);
@@ -456,10 +466,12 @@ namespace VRPlayer
         private void DrawSubtitlePosition()
         {
             var settings=app.Store.Settings;
-            var panel=UiFactory.RoundedBox(content,"Subtitle position settings",0,76,UiTheme.PageWidth,subtitleSettingsFlat||subtitleSettingsAss?232:386,UiTheme.Surface);
+            float panelHeight=subtitleSettingsFlat?(subtitleSettingsAutomatic?282:232):subtitleSettingsAss?172:584;
+            var panel=UiFactory.RoundedBox(content,"Subtitle position settings",0,76,UiTheme.PageWidth,panelHeight,UiTheme.Surface);
             Setting(panel,L.T("字幕延后"),24,-10,10,app.Current?.subtitleDelay??0,app.SetSubtitleDelay,L.T("秒"));
             if(subtitleSettingsAss&&!subtitleSettingsFlat){
-                UiFactory.Label(panel,L.T("ASS 仅支持平面视频，当前投影已暂停显示。"),24,116,1304,60,25);return;
+                UiFactory.Label(panel,L.T("ASS 仅支持平面视频，当前投影已暂停显示。"),24,96,1304,52,24);
+                return;
             }
             if(subtitleSettingsFlat){
                 var flat=settings.flatSubtitles;
@@ -470,15 +482,30 @@ namespace VRPlayer
                     Setting(panel,L.T("字幕大小"),92,FlatSubtitleSettings.MinSize,FlatSubtitleSettings.MaxSize,flat.size,v=>flat.size=v);
                     SubtitlePercentSlider(panel,"上下位置",160,0,1,flat.verticalPosition,v=>flat.verticalPosition=v);
                 }
+                if(subtitleSettingsAutomatic)
+                    UiFactory.Label(panel,L.T("平面字幕随视频画面显示。"),24,218,1304,44,24).color=UiTheme.Muted;
                 return;
             }
             Setting(panel,L.T("字幕大小"),92,12,200,settings.subtitleSize,v=>settings.subtitleSize=v);
             Setting(panel,L.T("视觉高度"),160,-4,4,settings.subtitleOffset,v=>settings.subtitleOffset=v);
-            Setting(panel,L.T("字幕距离"),228,.1f,6,settings.subtitleDistance,v=>settings.subtitleDistance=v,L.T("米"));
-            UiFactory.Button(panel,L.T("−0.01 米"),24,306,230,56,()=>{settings.subtitleDistance=Mathf.Max(.1f,settings.subtitleDistance-.01f);Draw();});
-            UiFactory.Button(panel,L.T("+0.01 米"),270,306,230,56,()=>{settings.subtitleDistance=Mathf.Min(6,settings.subtitleDistance+.01f);Draw();});
-            UiFactory.ToggleRow(panel,L.T("字幕跟随视线"),L.T("字幕跟随视线"),()=>settings.subtitleFollow,548,306,440,value=>settings.subtitleFollow=value,56);
-            UiFactory.Label(content,L.T("改变距离时保持视觉大小与相对高度；字号和高度可单独调整。"),24,486,1304,60,25);
+            const float modeY=228, distanceY=350, followY=422, modeX=364, modeWidth=388;
+            UiFactory.Label(panel,L.T("字幕距离模式"),24,modeY,324,56,26);
+            void SelectMode(bool automatic){app.SetAutomaticCaptionDepth(automatic);Draw();}
+            UiFactory.Button(panel,L.T("固定距离"),modeX,modeY,modeWidth,56,()=>SelectMode(false),!subtitleSettingsAutomatic);
+            UiFactory.Button(panel,L.T("自动适配（实验性）"),modeX+modeWidth+UiTheme.ControlGap,modeY,modeWidth,56,()=>SelectMode(true),subtitleSettingsAutomatic);
+            UiFactory.Label(panel,L.T("部分片源的估距可能波动，观看不适时可切回固定距离。"),24,294,1304,48,24).color=UiTheme.Muted;
+            if(subtitleSettingsAutomatic){
+                depthStatusKey=app.CaptionDepthStatus;
+                depthStatusLabel=UiFactory.Label(panel,L.T(depthStatusKey),24,distanceY,1304,52,24);
+            }else{
+                Setting(panel,L.T("字幕距离"),distanceY,.1f,6,settings.subtitleDistance,app.SetFixedCaptionDistance,L.T("米"));
+                UiFactory.Button(panel,L.T("−0.01 米"),24,followY,230,56,()=>{app.SetFixedCaptionDistance(settings.subtitleDistance-.01f);Draw();});
+                UiFactory.Button(panel,L.T("+0.01 米"),270,followY,230,56,()=>{app.SetFixedCaptionDistance(settings.subtitleDistance+.01f);Draw();});
+            }
+            UiFactory.ToggleRow(panel,L.T("字幕跟随视线"),L.T("字幕跟随视线"),()=>settings.subtitleFollow,subtitleSettingsAutomatic?24:548,followY,500,value=>settings.subtitleFollow=value,56);
+            UiFactory.ToggleRow(panel,L.T("在 VR 字幕旁显示测距"),L.T("在 VR 字幕旁显示测距"),()=>settings.showCaptionDepthReadout,
+                24,494,800,value=>{settings.showCaptionDepthReadout=value;app.Store.Save();},56);
+            UiFactory.Label(content,L.T("改变距离时保持视觉大小与相对高度；字号和高度可单独调整。"),24,676,1304,60,25);
         }
         private void SubtitlePercentSlider(Transform panel,string name,float y,float min,float max,float value,Action<float> change)
         {

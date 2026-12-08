@@ -4,6 +4,7 @@ namespace VRPlayer
 {
     public sealed class VideoPresenter : MonoBehaviour
     {
+        public const float PanoramaRadius = 30f;
         private Transform cameraTransform,screen,sphere;
         private Material material;
         private Mesh screenMesh;
@@ -62,7 +63,7 @@ namespace VRPlayer
             cameraTransform=camera.transform;if(camera.GetComponent<VideoEyeSelector>()==null)camera.gameObject.AddComponent<VideoEyeSelector>();
             material=new Material(Shader.Find("VRPlayer/VideoProjection")){name="Video projection material"};
             var quad=new GameObject("Cinema Screen",typeof(MeshFilter),typeof(MeshRenderer));quad.transform.SetParent(transform,false);quad.GetComponent<MeshRenderer>().sharedMaterial=material;screen=quad.transform;
-            var globe=GameObject.CreatePrimitive(PrimitiveType.Sphere);globe.name="Immersive Video";globe.transform.SetParent(transform,false);Release(globe.GetComponent<Collider>());globe.GetComponent<MeshRenderer>().sharedMaterial=material;sphere=globe.transform;sphere.localScale=Vector3.one*60;
+            var globe=GameObject.CreatePrimitive(PrimitiveType.Sphere);globe.name="Immersive Video";globe.transform.SetParent(transform,false);Release(globe.GetComponent<Collider>());globe.GetComponent<MeshRenderer>().sharedMaterial=material;sphere=globe.transform;sphere.localScale=Vector3.one*(2*PanoramaRadius);
             viewingRotation=Quaternion.Euler(0,cameraTransform.eulerAngles.y,0);
             transform.SetPositionAndRotation(cameraTransform.position,viewingRotation);
             var backdrop=new GameObject("Cinema Background");backdrop.transform.SetParent(transform,false);
@@ -79,12 +80,16 @@ namespace VRPlayer
             string key=$"{Settings.width:F3}/{Settings.curvature:F3}/{Settings.Aspect(width,height,pixelRatio):F3}";
             if(key!=geometryKey){geometryKey=key;RebuildScreen(Settings.width,Settings.width/Settings.Aspect(width,height,pixelRatio),Settings.curvature);}
             if(texture!=null)material.mainTexture=texture;
-            material.SetInt("_Projection",(int)Settings.projection);material.SetInt("_Stereo",(int)Settings.stereo);material.SetFloat("_SwapEyes",Settings.swapEyes?1:0);material.SetFloat("_MonoEye",Settings.monoEye?1:0);material.SetFloat("_GammaInput",gamma?1:0);material.SetFloat("_FisheyeFov",Settings.fisheyeFov);material.SetFloat("_Brightness",Settings.brightness);
-            material.SetFloat("_PanoramaZoom",PlayerStore.NormalizeZoom(Settings.panoramaZoom));
+            SetProjectionParameters(material,Settings);material.SetFloat("_GammaInput",gamma?1:0);material.SetFloat("_Brightness",Settings.brightness);
             material.SetVector("_ComfortHighlights",CinemaComfortSettings.HighlightParameters(flat?ComfortSettings.highlights:HighlightCompression.Off));
             material.SetFloat("_SubtitleBrightness",flat?CinemaComfortSettings.NormalizeSubtitleBrightness(ComfortSettings.subtitleBrightness):1);
-            // Keep the angular mapping fixed in the video's frame as the viewer turns.
-            material.SetVector("_PanoramaForward",Vector3.forward);
+        }
+        internal static void SetProjectionParameters(Material target,ViewSettings view)
+        {
+            target.SetInt("_Projection",(int)view.projection);target.SetInt("_Stereo",(int)view.stereo);
+            target.SetFloat("_SwapEyes",view.swapEyes?1:0);target.SetFloat("_MonoEye",view.monoEye?1:0);
+            target.SetFloat("_FisheyeFov",view.fisheyeFov);target.SetFloat("_PanoramaZoom",PlayerStore.NormalizeZoom(view.panoramaZoom));
+            target.SetVector("_PanoramaForward",Vector3.forward);
         }
         private void RebuildScreen(float width,float height,float curve)
         {
