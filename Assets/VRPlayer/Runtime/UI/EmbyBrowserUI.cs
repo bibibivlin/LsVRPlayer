@@ -426,6 +426,34 @@ namespace VRPlayer
             var captured=item;var card=Button(body,"",x,y,width,artHeight+64,()=>app.OpenEmbyLibrary(captured));UiFactory.Clear(card.transform);card.name="Emby library "+item.Id;
             Image(card.transform,item.Id,0,0,width,artHeight,!string.IsNullOrEmpty(item.ImageTags?.Primary),item);
             UiFactory.Label(card.transform,item.Name??L.T("媒体库"),12,artHeight+8,width-24,44,25);
+            var state = app.EmbyState;
+            var account = app.ActiveEmbyAccount;
+            card.gameObject.AddComponent<PointerHoldAction>().TryOpen = () =>
+                app.EmbyState == state && app.ActiveEmbyAccount == account && ShowLibraryScanMenu(item, (RectTransform)card.transform);
+        }
+
+        private bool ShowLibraryScanMenu(EmbyItem item, RectTransform card)
+        {
+            if (root == null || BlocksInput || externallyBlocked || scroll == null || scroll.HasDragOwner || !app.CanScanEmbyLibrary(item)) return false;
+            var state = app.EmbyState;
+            var account = app.ActiveEmbyAccount;
+            const float menuWidth = 352, menuHeight = 132, margin = 12;
+            var topLeft = root.InverseTransformPoint(card.position);
+            float x = Mathf.Clamp(topLeft.x + margin, margin, Width - menuWidth - margin);
+            float y = Mathf.Clamp(-topLeft.y + margin, margin, root.rect.height - menuHeight - margin);
+            var openedMenu = OpenMenu("Emby library menu");
+            var panel = MenuPanel(openedMenu, "Library actions", x, y, menuWidth, menuHeight);
+            UiFactory.Label(panel, item.Name ?? L.T("媒体库"), 20, 8, menuWidth - 40, 44, 25);
+            var option = MenuButton(panel, L.T("扫描媒体库文件"), 12, 58, menuWidth - 24, 60, () =>
+            {
+                if (!ReferenceEquals(viewMenu, openedMenu) || app.EmbyState != state || app.ActiveEmbyAccount != account) return;
+                CloseViewMenu();
+                _ = app.ScanEmbyLibrary(item);
+            }, false);
+            option.name = "Emby scan library files";
+            AlignMenuText(option, 52);
+            UiFactory.Icon(option.transform, QuickIcon.Refresh, 14, 16, 28, UiTheme.Text);
+            return true;
         }
         private void DrawLibrary()
         {
@@ -464,10 +492,9 @@ namespace VRPlayer
         {
             closeKeyboard?.Invoke();if(viewMenu!=null){CloseViewMenu();return;}
             var state=app.EmbyState;if(!state.IsLibraryRoot)return;
-            viewMenu=UiFactory.Box(root,"Emby sort menu",0,0,Width,root.rect.height,Color.clear,true);
-            var outside=viewMenu.gameObject.AddComponent<Button>();outside.onClick.AddListener(CloseViewMenu);
-            const float menuWidth=392;var panel=MenuPanel(viewMenu,"Sort options",Width-296-menuWidth,148,menuWidth,416);
-            var openedMenu=viewMenu;string accountId=app.ActiveEmbyAccount?.id,libraryId=state.viewLibraryId;
+            var openedMenu=OpenMenu("Emby sort menu");
+            const float menuWidth=392;var panel=MenuPanel(openedMenu,"Sort options",Width-296-menuWidth,148,menuWidth,416);
+            string accountId=app.ActiveEmbyAccount?.id,libraryId=state.viewLibraryId;
             bool Current()=>viewMenu==openedMenu&&app.Source==FileSource.Emby&&app.EmbyState==state&&app.ActiveEmbyAccount?.id==accountId&&state.IsLibraryRoot&&state.viewLibraryId==libraryId;
             void Apply(EmbyLibrarySort sort,bool descending){if(!Current())return;CloseViewMenu();app.SetEmbyLibrarySort(sort,descending);}
             UiFactory.Label(panel,L.T("排序方式"),16,16,menuWidth-32,40,25).color=Muted;
@@ -480,16 +507,15 @@ namespace VRPlayer
             bool title=state.librarySort==EmbyLibrarySort.Title;
             var ascending=MenuButton(direction,L.T(title?"标题正序":"较早在前"),4,4,directionWidth,60,()=>Apply(state.librarySort,false),!state.librarySortDescending);ascending.name="Emby sort ascending";
             var descending=MenuButton(direction,L.T(title?"标题倒序":"较晚在前"),16+directionWidth,4,directionWidth,60,()=>Apply(state.librarySort,true),state.librarySortDescending);descending.name="Emby sort descending";
-            if(scroll!=null){scroll.StopMovement();scroll.enabled=false;}HighlightMenuSelector("Emby sort selector");surfaceChanged?.Invoke();
+            HighlightMenuSelector("Emby sort selector");
         }
         private void ToggleViewMenu()
         {
             closeKeyboard?.Invoke();if(viewMenu!=null){CloseViewMenu();return;}
-            viewMenu=UiFactory.Box(root,"Emby view menu",0,0,Width,root.rect.height,Color.clear,true);
-            var outside=viewMenu.gameObject.AddComponent<Button>();outside.onClick.AddListener(CloseViewMenu);
+            var openedMenu=OpenMenu("Emby view menu");
             float menuWidth=FixedSeriesView?384:544;
-            var panel=MenuPanel(viewMenu,"Options",Width-menuWidth-14,148,menuWidth,FixedSeriesView?148:488);
-            var openedMenu=viewMenu;var state=app.EmbyState;string accountId=app.ActiveEmbyAccount?.id,libraryId=ViewLibraryId;
+            var panel=MenuPanel(openedMenu,"Options",Width-menuWidth-14,148,menuWidth,FixedSeriesView?148:488);
+            var state=app.EmbyState;string accountId=app.ActiveEmbyAccount?.id,libraryId=ViewLibraryId;
             if(!FixedSeriesView){
                 UiFactory.Label(panel,L.T("视图样式"),16,16,menuWidth-32,40,25).color=Muted;
                 float optionWidth=(menuWidth-44)/2;
@@ -512,7 +538,19 @@ namespace VRPlayer
                     app.Store?.SetEmbyArtworkSize(accountId,libraryId,selected);Render(true);
                 },ArtworkSize==size);option.name="Emby artwork size "+size;
             }
-            if(scroll!=null){scroll.StopMovement();scroll.enabled=false;}HighlightMenuSelector(FixedSeriesView?"Emby size selector":"Emby view selector");surfaceChanged?.Invoke();
+            HighlightMenuSelector(FixedSeriesView?"Emby size selector":"Emby view selector");
+        }
+        private RectTransform OpenMenu(string name)
+        {
+            viewMenu = UiFactory.Box(root, name, 0, 0, Width, root.rect.height, Color.clear, true);
+            viewMenu.gameObject.AddComponent<Button>().onClick.AddListener(CloseViewMenu);
+            if (scroll != null)
+            {
+                scroll.StopMovement();
+                scroll.enabled = false;
+            }
+            surfaceChanged?.Invoke();
+            return viewMenu;
         }
         private static RectTransform MenuPanel(Transform parent,string name,float x,float y,float width,float height)
         {
