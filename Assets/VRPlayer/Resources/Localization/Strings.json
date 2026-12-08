@@ -2502,6 +2502,26 @@
       "ja": "Emby に接続中…"
     },
     {
+      "zh": "扫描媒体库文件",
+      "en": "Scan library files",
+      "ja": "ライブラリファイルをスキャン"
+    },
+    {
+      "zh": "媒体库扫描请求发送中…",
+      "en": "Requesting a library scan…",
+      "ja": "ライブラリのスキャンをリクエスト中…"
+    },
+    {
+      "zh": "已提交媒体库文件扫描",
+      "en": "Library scan requested",
+      "ja": "ライブラリのスキャンをリクエストしました"
+    },
+    {
+      "zh": "Emby 账户没有扫描此媒体库的权限",
+      "en": "This Emby account cannot scan this library.",
+      "ja": "この Emby アカウントにはこのライブラリをスキャンする権限がありません。"
+    },
+    {
       "zh": "该 Emby 记录需要重新添加或登录对应账户",
       "en": "Add or sign in to the account for this Emby record.",
       "ja": "この Emby 履歴のアカウントを追加するか再ログインしてください。"

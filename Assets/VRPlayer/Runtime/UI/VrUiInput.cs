@@ -14,6 +14,8 @@ namespace VRPlayer
         private PlayerApp app;private Camera head;private Canvas canvas;
         private readonly List<RaycastResult> hits=new List<RaycastResult>();
         private readonly PointerEventData[] pointers=new PointerEventData[3];
+        private const float HoldSeconds = .6f;
+        private readonly PointerHoldAction[] pendingHolds = new PointerHoldAction[3];
         private readonly bool[] held=new bool[3],menuHeld=new bool[2];
         private readonly UnityEngine.XR.InputDevice[] controllers=new UnityEngine.XR.InputDevice[2];
         private readonly Vector3[] controllerPositions=new Vector3[2];
@@ -129,7 +131,7 @@ namespace VRPlayer
             if(togglePanel){app.UI.Toggle();CancelAllPointers();surfaceRevision=app.UI.SurfaceRevision;activeCanvas=app.UI.ActiveCanvas;}
             for(int hand=0;hand<2;hand++){
                 var device=controllers[hand];bool valid=controllerValid[hand];
-                if(!valid){rays[hand].enabled=false;dots[hand].gameObject.SetActive(false);CancelPointer(pointers[hand]);held[hand]=false;triggerGate.Suppress(hand);continue;}
+                if(!valid){rays[hand].enabled=false;dots[hand].gameObject.SetActive(false);CancelPointer(hand);held[hand]=false;triggerGate.Suppress(hand);continue;}
                 hasController=true;
                 Transform origin=head.transform.parent;Vector3 position=controllerPositions[hand];Quaternion rotation=controllerRotations[hand];
                 Vector3 world=origin!=null?origin.TransformPoint(position):position;Quaternion worldRotation=origin!=null?origin.rotation*rotation:rotation;
@@ -213,12 +215,12 @@ namespace VRPlayer
         {
             bool physicalDown=triggerGate.Update(index,pressed);
             PointerEventData data=pointers[index];Vector2 previous=data.position;data.position=position;data.delta=position-previous;data.scrollDelta=scroll;
-            if(!usable&&held[index])CancelPointer(data);
+            if(!usable&&held[index])CancelPointer(index);
             hits.Clear();if(usable)eventSystem.RaycastAll(data,hits);data.pointerCurrentRaycast=FindFirstRaycast(hits);GameObject target=data.pointerCurrentRaycast.gameObject;
             if(physicalDown&&!app.UI.Visible&&target==null){
                 app.UI.ToggleQuick();CancelAllPointers();held[index]=pressed;surfaceRevision=app.UI.SurfaceRevision;activeCanvas=app.UI.ActiveCanvas;return;
             }
-            if(triggerGate.Consumed(index)){CancelPointer(data);held[index]=pressed;return;}
+            if(triggerGate.Consumed(index)){CancelPointer(index);held[index]=pressed;return;}
             HandlePointerExitAndEnter(data,target);
             if(target!=null)ExecuteEvents.ExecuteHierarchy(target,data,ExecuteEvents.pointerMoveHandler);
             if(target!=null&&(data.delta.sqrMagnitude>1||pressed||scroll.sqrMagnitude>.001f))app.UI.LastInteraction=Time.unscaledTime;
@@ -227,11 +229,22 @@ namespace VRPlayer
                 data.pressPosition=position;data.pointerPressRaycast=data.pointerCurrentRaycast;data.eligibleForClick=true;data.dragging=false;data.useDragThreshold=true;
                 GameObject selected=ExecuteEvents.GetEventHandler<ISelectHandler>(target);eventSystem.SetSelectedGameObject(selected,data);
                 data.pointerPress=ExecuteEvents.ExecuteHierarchy(target,data,ExecuteEvents.pointerDownHandler)??ExecuteEvents.GetEventHandler<IPointerClickHandler>(target);data.rawPointerPress=target;data.clickCount=1;data.clickTime=Time.unscaledTime;
+                pendingHolds[index] = data.pointerPress != null ? data.pointerPress.GetComponent<PointerHoldAction>() : null;
                 data.pointerDrag=ExecuteEvents.GetEventHandler<IDragHandler>(target);if(data.pointerDrag!=null)ExecuteEvents.Execute(data.pointerDrag,data,ExecuteEvents.initializePotentialDrag);
             }
             if(pressed&&data.pointerDrag!=null&&data.delta.sqrMagnitude>0){
-                if(!data.dragging&&(!data.useDragThreshold||(data.position-data.pressPosition).sqrMagnitude>Mathf.Pow(Mathf.Max(10,eventSystem.pixelDragThreshold),2))){ExecuteEvents.Execute(data.pointerDrag,data,ExecuteEvents.beginDragHandler);data.dragging=true;data.eligibleForClick=false;}
+                float threshold = Mathf.Max(10, eventSystem.pixelDragThreshold);
+                // Allow small tracked-ray movements during a hold before the list starts dragging.
+                if (index < 2 && pendingHolds[index] != null) threshold = Mathf.Max(threshold, head.pixelHeight * .015f);
+                if(!data.dragging&&(!data.useDragThreshold||(data.position-data.pressPosition).sqrMagnitude>threshold*threshold)){ExecuteEvents.Execute(data.pointerDrag,data,ExecuteEvents.beginDragHandler);data.dragging=true;data.eligibleForClick=false;}
                 if(data.dragging){if(data.pointerPress!=data.pointerDrag){ExecuteEvents.Execute(data.pointerPress,data,ExecuteEvents.pointerUpHandler);data.eligibleForClick=false;data.pointerPress=null;data.rawPointerPress=null;}ExecuteEvents.Execute(data.pointerDrag,data,ExecuteEvents.dragHandler);}
+            }
+            if (DispatchHold(index, data, target, pressed))
+            {
+                CancelAllPointers();
+                surfaceRevision = app.UI.SurfaceRevision;
+                activeCanvas = app.UI.ActiveCanvas;
+                return;
             }
             if(up){
                 ExecuteEvents.Execute(data.pointerPress,data,ExecuteEvents.pointerUpHandler);
@@ -242,8 +255,24 @@ namespace VRPlayer
             }
             if(scroll.sqrMagnitude>.00001f)ExecuteEvents.ExecuteHierarchy(target,data,ExecuteEvents.scrollHandler);
         }
-        private void CancelPointer(PointerEventData data)
+        private bool DispatchHold(int index, PointerEventData data, GameObject target, bool pressed)
         {
+            var action = pendingHolds[index];
+            if (action == null) return false;
+            if (!pressed || !data.eligibleForClick || ExecuteEvents.GetEventHandler<IPointerClickHandler>(target) != data.pointerPress)
+            {
+                pendingHolds[index] = null;
+                return false;
+            }
+            if (Time.unscaledTime - data.clickTime < HoldSeconds) return false;
+            pendingHolds[index] = null;
+            return action.isActiveAndEnabled && action.TryOpen?.Invoke() == true;
+        }
+
+        private void CancelPointer(int index)
+        {
+            pendingHolds[index] = null;
+            PointerEventData data = pointers[index];
             if(data==null)return;
             if(data.pointerPress!=null){data.pointerPress.GetComponent<SeekGesture>()?.Cancel(data.pointerId);data.pointerPress.GetComponent<QuickSeekSurface>()?.Cancel(data.pointerId);}
             if(data.pointerDrag!=null){data.pointerDrag.GetComponent<SeekGesture>()?.Cancel(data.pointerId);data.pointerDrag.GetComponent<QuickSeekSurface>()?.Cancel(data.pointerId);}
@@ -251,9 +280,15 @@ namespace VRPlayer
             if(data.dragging)ExecuteEvents.Execute(data.pointerDrag,data,ExecuteEvents.endDragHandler);
             data.eligibleForClick=false;data.dragging=false;data.pointerPress=null;data.rawPointerPress=null;data.pointerDrag=null;data.pointerCurrentRaycast=default;HandlePointerExitAndEnter(data,null);
         }
-        private void CancelAllPointers(){for(int i=0;i<pointers.Length;i++){CancelPointer(pointers[i]);held[i]=false;}triggerGate.Suppress();transport.Suppress();app?.CommitViewDistance();}
+        private void CancelAllPointers(){for(int i=0;i<pointers.Length;i++){CancelPointer(i);held[i]=false;}triggerGate.Suppress();transport.Suppress();app?.CommitViewDistance();}
         protected override void OnDestroy(){base.OnDestroy();foreach(var ray in rays)if(ray!=null)Destroy(ray.gameObject);foreach(var dot in dots)if(dot!=null)Destroy(dot.gameObject);if(rayMaterial!=null)Destroy(rayMaterial);}
     }
+
+    internal sealed class PointerHoldAction : MonoBehaviour
+    {
+        internal System.Func<bool> TryOpen;
+    }
+
     // Physical edge state is independent of uGUI press state and survives surface changes.
     public sealed class TriggerPressGate
     {

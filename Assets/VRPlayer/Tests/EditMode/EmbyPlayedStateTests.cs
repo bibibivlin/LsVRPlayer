@@ -222,6 +222,67 @@ namespace VRPlayer.Tests
             Assert.That(home.resume.Select(item => item.Id), Is.EqualTo(new[] { "episode" }));
         }
 
+        [UnityTest] public IEnumerator ScanningOneLibrarySendsTheWebFileScanOnceAndAcceptsAnEmptyResponse()
+        {
+            server.IsAdministrator = true;
+            server.Views = new[] { Library("library & anime"), Library("movies") };
+            server.HoldId = "Refresh";
+            yield return Wait(LoadHome());
+            var home = app.EmbyState;
+            var scan = ScanLibrary(home.views[0]);
+            yield return Wait(server.Held.Task);
+            yield return Wait(ScanLibrary(home.views[0]));
+            Assert.That(ScanRequests(), Is.EqualTo(new[] {
+                "POST /Items/library%20%26%20anime/Refresh?Recursive=true&ImageRefreshMode=Default&MetadataRefreshMode=Default&ReplaceAllImages=false&ReplaceAllMetadata=false"
+            }));
+            Assert.That(server.HeaderAuthenticationOnly, Is.True);
+            server.Release.TrySetResult(true);
+            yield return Wait(scan);
+            Assert.That(app.Status, Is.EqualTo("已提交媒体库文件扫描"));
+            Assert.That(app.EmbyState, Is.SameAs(home));
+        }
+
+        [UnityTest] public IEnumerator ScanRequiresAdminAndReportsServerRejectionWithoutLosingHome()
+        {
+            server.Views = new[] { Library("movies"), Library("collections", "boxsets") };
+            yield return Wait(LoadHome());
+            yield return Wait(ScanLibrary(app.EmbyState.views[0]));
+            Assert.That(ScanRequests(), Is.Empty);
+
+            server.IsAdministrator = true;
+            server.ScanStatus = 403;
+            yield return Wait(LoadHome());
+            var home = app.EmbyState;
+            yield return Wait(ScanLibrary(home.views[1]));
+            yield return Wait(ScanLibrary(Library("other")));
+            Assert.That(ScanRequests(), Is.Empty);
+            yield return Wait(ScanLibrary(home.views[0]));
+            Assert.That(app.Status, Is.EqualTo("Emby 账户没有扫描此媒体库的权限"));
+            Assert.That(app.EmbyState, Is.SameAs(home));
+        }
+
+        [UnityTest] public IEnumerator LeavingTheAccountCancelsPendingScanFeedback()
+        {
+            server.IsAdministrator = true;
+            server.Views = new[] { Library("movies") };
+            server.HoldId = "Refresh";
+            yield return Wait(LoadHome());
+            var scan = ScanLibrary(app.EmbyState.views[0]);
+            yield return Wait(server.Held.Task);
+            app.ShowEmbyAccounts();
+            yield return Wait(scan);
+            Assert.That(app.EmbyState.page, Is.EqualTo(EmbyPage.Accounts));
+            Assert.That(app.Status, Is.EqualTo("Emby · Emby 服务器与账户"));
+        }
+
+        private static EmbyItem Library(string id, string collectionType = "tvshows")
+            => new EmbyItem { Id = id, Name = id, Type = "CollectionFolder", CollectionType = collectionType, IsFolder = true };
+
+        private IEnumerable<string> ScanRequests() => server.Requests.Where(request => request.Contains("/Refresh?"));
+
+        private Task ScanLibrary(EmbyItem item) => (Task)typeof(PlayerApp).GetMethod("ScanEmbyLibrary", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(app, new object[] { item });
+
         private void PrepareCd2Resume()
         {
             server.ResumeIds = new[] { "episode" };
@@ -253,6 +314,9 @@ namespace VRPlayer.Tests
             public readonly TaskCompletionSource<bool> Held = new TaskCompletionSource<bool>(), Release = new TaskCompletionSource<bool>();
             public string FailId = "", HoldId = "";
             public string[] ResumeIds = Array.Empty<string>();
+            public EmbyItem[] Views = Array.Empty<EmbyItem>();
+            public bool IsAdministrator;
+            public int ScanStatus = 204;
             public bool HeaderAuthenticationOnly = true;
             public string Url { get; }
             public Fixture()
@@ -299,7 +363,7 @@ namespace VRPlayer.Tests
                         Requests.Enqueue(method + " " + target);
                         var uri = new Uri(Url + target);
                         string path = uri.AbsolutePath, id = path.Split('/').Last(), json = "{}"; int status = 200;
-                        if (id == HoldId && (id == "AdditionalParts" || path.Contains("/PlayedItems/")))
+                        if (id == HoldId && (id == "AdditionalParts" || id == "Refresh" || path.Contains("/PlayedItems/")))
                         { Held.TrySetResult(true); await Release.Task; }
                         if (path.Contains("/PlayedItems/"))
                         {
@@ -318,7 +382,10 @@ namespace VRPlayer.Tests
                             var ids = Uri.UnescapeDataString(uri.Query.Split('&')[0].Substring(5)).Split(',');
                             json = JsonUtility.ToJson(new EmbyItemsResult { Items = ids.Where(items.ContainsKey).Select(Item).ToArray() });
                         }
-                        else if (id == "Views" || id == "Latest" || id == "SpecialFeatures" || id == "LocalTrailers") json = "[]";
+                        else if (id == "Views") json = JsonUtility.ToJson(new EmbyItemsResult { Items = Views });
+                        else if (path == "/Users/viewer") json = "{\"Id\":\"viewer\",\"Policy\":{\"IsAdministrator\":" + (IsAdministrator ? "true" : "false") + "}}";
+                        else if (id == "Refresh") { status = ScanStatus; json = ""; }
+                        else if (id == "Latest" || id == "SpecialFeatures" || id == "LocalTrailers") json = "[]";
                         else if (items.ContainsKey(id)) json = JsonUtility.ToJson(items[id]);
                         else if (!path.StartsWith("/Sessions/")) status = 404;
                         byte[] body = Encoding.UTF8.GetBytes(json), header = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + " Result\r\nContent-Type: application/json\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n");

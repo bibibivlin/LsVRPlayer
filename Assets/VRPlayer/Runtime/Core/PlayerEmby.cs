@@ -16,6 +16,7 @@ namespace VRPlayer
         public string filterKind="",filterValue="",filterId="";
         public string viewLibraryId="";
         public bool loading,canGoBack,episodesView;
+        internal bool canScanLibraryFiles;
         public EmbyLibrarySort librarySort;
         public bool librarySortDescending;
         public string playedItemId="",playedError="";
@@ -43,6 +44,7 @@ namespace VRPlayer
         public string EmbyPlaybackMainId{get{EmbyIdentity.TryParse(Current?.uri,out _,out string id);return embyMovieParts?.MainId??embyMovieExtras?.MainId??id;}}
         private EmbyAccountStore embyAccounts;
         private CancellationTokenSource embyBrowsing,embyOpening;
+        private CancellationTokenSource embyLibraryScan;
         private readonly Stack<EmbyBrowserState> embyPages=new Stack<EmbyBrowserState>();
         private int embyRevision;
         private EmbyPlayback embyPlayback;
@@ -79,6 +81,7 @@ namespace VRPlayer
 
         public void ShowEmbyAccounts()
         {
+            CancelEmbyLibraryScan();
             CancelEmbyBrowsing(false);embyPages.Clear();Source=FileSource.Emby;
             PublishEmby(new EmbyBrowserState());
         }
@@ -100,6 +103,7 @@ namespace VRPlayer
         public async Task LoginEmby(string serverUrl,string username,string password,bool remember)
         {
             if(EmbyApi==null)return;
+            CancelEmbyLibraryScan();
             CancelEmbyPlaybackRequest();
             var token=BeginEmbyRequest(new EmbyBrowserState{loading=true,title="正在登录 Emby…"});
             EmbyAccount authenticated=null;bool saved=false;
@@ -148,13 +152,70 @@ namespace VRPlayer
             var state=new EmbyBrowserState{page=EmbyPage.Home,title=account.name,loading=true};
             var token=BeginEmbyRequest(state);
             try{
+                var scanAccess=LoadEmbyLibraryScanAccess(account,state,token);
                 var views=EmbyApi.GetViews(account,token);var resume=EmbyApi.GetResume(account,token);var latest=EmbyApi.GetLatest(account,"",token);
                 await Task.WhenAll(views,resume,latest);
                 if(token.IsCancellationRequested||ActiveEmbyAccount!=account)return;
                 state.views=views.Result.Items??Array.Empty<EmbyItem>();state.resume=resume.Result.Items??Array.Empty<EmbyItem>();state.latest=latest.Result.Items??Array.Empty<EmbyItem>();
                 state.loading=false;PublishEmby(state);
-                await LoadEmbyMultipartResume(account,state,token);
+                await Task.WhenAll(LoadEmbyMultipartResume(account,state,token),scanAccess);
             }catch(OperationCanceledException){}catch(Exception ex){FailEmby(token,ex,account);}
+        }
+
+        private async Task LoadEmbyLibraryScanAccess(EmbyAccount account, EmbyBrowserState state, CancellationToken token)
+        {
+            if (EmbyApi == null) return;
+            try
+            {
+                bool allowed = await EmbyApi.IsAdministrator(account, token);
+                if (!token.IsCancellationRequested && EmbyState == state && ActiveEmbyAccount == account)
+                    state.canScanLibraryFiles = allowed;
+            }
+            catch (OperationCanceledException) { }
+            catch (InvalidOperationException) { } // Failure to read the policy must leave browsing available.
+        }
+
+        internal bool CanScanEmbyLibrary(EmbyItem item)
+            => !embyDisposed && Source == FileSource.Emby && EmbyApi != null &&
+                !string.IsNullOrEmpty(ActiveEmbyAccount?.accessToken) && EmbyState.page == EmbyPage.Home &&
+                !EmbyState.loading && string.IsNullOrEmpty(EmbyState.error) && EmbyState.canScanLibraryFiles &&
+                item?.IsFolder == true && !string.IsNullOrWhiteSpace(item.Id) &&
+                item.Type is ("CollectionFolder" or "UserView" or "Folder") && item.CollectionType is not ("livetv" or "boxsets") &&
+                EmbyState.views.Contains(item);
+
+        internal async Task ScanEmbyLibrary(EmbyItem item)
+        {
+            if (embyLibraryScan != null || !CanScanEmbyLibrary(item)) return;
+            var account = ActiveEmbyAccount;
+            using var request = new CancellationTokenSource();
+            var token = request.Token;
+            embyLibraryScan = request;
+            bool Current() => !token.IsCancellationRequested && !embyDisposed && Source == FileSource.Emby && ActiveEmbyAccount == account;
+            SetStatus("媒体库扫描请求发送中…");
+            try
+            {
+                await EmbyApi.ScanLibraryFiles(CopyEmbyAccount(account), item.Id, token);
+                if (Current()) SetStatus("已提交媒体库文件扫描");
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                if (!Current()) return;
+                if (error is EmbyAuthenticationException)
+                {
+                    CancelEmbyBrowsing(false);
+                    FailEmby(token, error, account);
+                }
+                else SetStatus(EmbyClient.SafeError(error));
+            }
+            finally { if (embyLibraryScan == request) embyLibraryScan = null; }
+        }
+
+        private void CancelEmbyLibraryScan()
+        {
+            var request = embyLibraryScan;
+            embyLibraryScan = null;
+            request?.Cancel();
         }
 
         public void OpenEmbyLibrary(EmbyItem item,int startIndex=0,string search="")
@@ -313,6 +374,7 @@ namespace VRPlayer
                     _ = LoadEmbyLibrary(restored.parent,0,restored.search);
                 else if(restored.page==EmbyPage.Home&&ActiveEmbyAccount!=null&&Store!=null&&EmbyState==restored){
                     embyBrowsing=new CancellationTokenSource();
+                    _ = LoadEmbyLibraryScanAccess(ActiveEmbyAccount,restored,embyBrowsing.Token);
                     _ = LoadEmbyMultipartResume(ActiveEmbyAccount,restored,embyBrowsing.Token,true);
                 }
                 return;
@@ -342,7 +404,7 @@ namespace VRPlayer
             CancelEmbyPlayedChange();
             embyBrowsing?.Cancel();embyBrowsing?.Dispose();embyBrowsing=null;
             if(EmbyState.loading){EmbyState.loading=false;EmbyState.revision=++embyRevision;}
-            if(cancelPlayback){embyRecentReturn=false;CancelEmbyPlaybackRequest();}
+            if(cancelPlayback){embyRecentReturn=false;CancelEmbyPlaybackRequest();CancelEmbyLibraryScan();}
         }
         private void PublishEmby(EmbyBrowserState state)
         {

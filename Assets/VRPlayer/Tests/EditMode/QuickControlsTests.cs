@@ -18,6 +18,8 @@ namespace VRPlayer.Tests
     {
         private GameObject root,head,events;
         private PlayerApp app;private PlayerUI ui;private PlayerStore store;private TestBackend backend;private string path;
+        private GraphicRaycaster testRaycaster;
+        private RenderTexture testRenderTarget;
         private void Set(string name,object value)=>typeof(PlayerApp).GetProperty(name).SetValue(app,value);
         private VirtualFileList FullFileList=>(VirtualFileList)typeof(PlayerUI).GetField("fileList",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(ui);
         private Button DirectoryFavoriteButton => ui.Canvas.GetComponentsInChildren<Button>().Single(button => button.name == "Favorite directory");
@@ -62,11 +64,13 @@ namespace VRPlayer.Tests
         }
         [TearDown] public void Cleanup()
         {
+            if (testRaycaster != null) RaycasterManager.GetRaycasters().Remove(testRaycaster);
             // These canvases are external to the owner, matching the runtime hierarchy.
             var quickCanvas=ui.Quick.Canvas;typeof(QuickControlsUI).GetProperty("Canvas").SetValue(ui.Quick,null);UnityEngine.Object.DestroyImmediate(quickCanvas.gameObject);
             var canvas=ui.Canvas;typeof(PlayerUI).GetProperty("Canvas").SetValue(ui,null);UnityEngine.Object.DestroyImmediate(canvas.gameObject);
             var hud=(RectTransform)typeof(PlayerUI).GetField("transportRoot",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(ui);UnityEngine.Object.DestroyImmediate(hud.gameObject);
             Set("Presenter",null);UnityEngine.Object.DestroyImmediate(root);UnityEngine.Object.DestroyImmediate(head);UnityEngine.Object.DestroyImmediate(events);
+            if (testRenderTarget != null) { RenderTexture.ReleaseTemporary(testRenderTarget); testRenderTarget = null; }
             if(File.Exists(path))File.Delete(path);
         }
         [Test] public void FullAndQuickPanelsAreMutuallyExclusive()
@@ -795,6 +799,84 @@ namespace VRPlayer.Tests
             Set("EmbyState",new EmbyBrowserState{page=EmbyPage.Library,title="测试媒体库",parent=new EmbyItem{Id=library,Type="CollectionFolder"},viewLibraryId=library,
                 items=Enumerable.Range(0,205).Select(i=>new EmbyItem{Id="movie"+i,Name="影片 "+i,Type="Movie",ProductionYear=2026,RunTimeTicks=600000000}).ToArray()});
             ui.SelectTab("文件");return (EmbyBrowserUI)typeof(PlayerUI).GetField("embyBrowser",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(ui);
+        }
+        [Test] public void HoldingALibraryOpensItsMenuAndConsumesThePressWhileShortClicksStillOpenIt()
+        {
+            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            var library = new EmbyItem { Id = "anime", Name = "番剧", Type = "CollectionFolder", IsFolder = true };
+            var home = new EmbyBrowserState { page = EmbyPage.Home, views = new[] { library, new EmbyItem { Id = "movies", IsFolder = true } } };
+            typeof(EmbyBrowserState).GetField("canScanLibraryFiles", hidden).SetValue(home, true);
+            Set("ActiveEmbyAccount", new EmbyAccount { id = "fixture", userId = "viewer", accessToken = "test" });
+            Set("Source", FileSource.Emby); Set("EmbyApi", new EmbyClient("test")); Set("EmbyState", home);
+            ui.SelectTab("文件");
+            var browser = root.GetComponent<EmbyBrowserUI>();
+            while ((bool)typeof(EmbyBrowserUI).GetMethod("BuildNextCard", hidden).Invoke(browser, null)) { }
+
+            Button FindButton(string name) => ui.Canvas.GetComponentsInChildren<Button>().Single(button => button.name == name);
+            var camera = head.GetComponent<Camera>();
+            testRenderTarget = RenderTexture.GetTemporary(960, 720, 24);
+            camera.targetTexture = testRenderTarget;
+            var input = events.AddComponent<VrUiInput>();
+            // The inactive player rig has no Unity runtime input lifecycle in EditMode.
+            typeof(BaseInputModule).GetMethod("OnEnable", hidden).Invoke(input, null);
+            testRaycaster = ui.Canvas.GetComponent<GraphicRaycaster>();
+            typeof(BaseRaycaster).GetMethod("OnEnable", hidden).Invoke(testRaycaster, null);
+            var pointer = new PointerEventData(events.GetComponent<EventSystem>()) { pointerId = -100, button = PointerEventData.InputButton.Left };
+            typeof(VrUiInput).GetField("app", hidden).SetValue(input, app);
+            typeof(VrUiInput).GetField("head", hidden).SetValue(input, camera);
+            ((PointerEventData[])typeof(VrUiInput).GetField("pointers", hidden).GetValue(input))[0] = pointer;
+            var dispatch = typeof(VrUiInput).GetMethod("Dispatch", hidden);
+            void Send(Vector2 point, bool pressed) => dispatch.Invoke(input, new object[] { 0, point, pressed, Vector2.zero, true });
+            Vector2 Center(Button button)
+            {
+                Canvas.ForceUpdateCanvases();
+                camera.Render();
+                var rect = (RectTransform)button.transform;
+                return camera.WorldToScreenPoint(rect.TransformPoint(rect.rect.center));
+            }
+
+            var card = FindButton("Emby library anime");
+            int opens = 0;
+            card.onClick.RemoveAllListeners(); card.onClick.AddListener(() => opens++);
+            var center = Center(card);
+            Send(center, true);
+            Assert.That(pointer.pointerPress, Is.SameAs(card.gameObject), $"Ray hit {pointer.pointerCurrentRaycast.gameObject?.name} at {center} in {camera.pixelRect}");
+            Send(center, false);
+            Assert.That(opens, Is.EqualTo(1));
+            Assert.That(browser.BlocksScrolling, Is.False);
+
+            Send(center, true); Send(center + Vector2.up * 120, true);
+            pointer.clickTime = Time.unscaledTime - 1;
+            Send(center, true); Send(center, false);
+            Assert.That(browser.BlocksScrolling, Is.False, "Dragging must cancel the hold");
+            Assert.That(opens, Is.EqualTo(1));
+
+            Send(Center(card), true);
+            pointer.clickTime = Time.unscaledTime - 1;
+            Send(Center(card), true);
+            Assert.That(browser.BlocksScrolling, Is.True);
+            var option = FindButton("Emby scan library files");
+            Assert.That(option.transform.parent.GetComponentsInChildren<TMPro.TextMeshProUGUI>().Any(label => label.text == library.Name));
+            var selection = Center(option);
+            Send(selection, true); Send(selection, false);
+            Assert.That(browser.BlocksScrolling, Is.True, "Releasing the hold cannot select the scan");
+            Assert.That(opens, Is.EqualTo(1));
+            var staleAction = option.onClick;
+            Assert.That(ui.Back(), Is.True);
+            Assert.That(browser.BlocksScrolling, Is.False);
+            Assert.That(app.EmbyState, Is.SameAs(home));
+            string status = app.Status;
+            staleAction.Invoke();
+            Assert.That(app.Status, Is.EqualTo(status), "A dismissed menu cannot submit a scan");
+
+            Send(Center(card), true);
+            pointer.clickTime = Time.unscaledTime - 1;
+            Send(Center(card), true);
+            selection = Center(FindButton("Emby scan library files"));
+            Send(selection, false);
+            Send(selection, true); Send(selection, false);
+            Assert.That(browser.BlocksScrolling, Is.False);
+            Assert.That(app.Status, Is.EqualTo("请输入 Emby 服务器地址"), "A new press invokes the scan with the test account");
         }
         private static void LibraryViewButton(EmbyBrowserUI browser)
         {

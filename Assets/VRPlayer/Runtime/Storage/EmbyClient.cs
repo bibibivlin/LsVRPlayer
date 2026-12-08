@@ -31,8 +31,9 @@ namespace VRPlayer
         private readonly string deviceId;
 
         [Serializable] private sealed class AuthenticationRequest { public string Username, Pw; }
-        [Serializable] private sealed class AuthenticationUser { public string Id, Name; }
-        [Serializable] private sealed class AuthenticationResponse { public AuthenticationUser User; public string AccessToken, ServerId; }
+        [Serializable] private sealed class UserPolicy { public bool IsAdministrator; }
+        [Serializable] private sealed class ServerUser { public string Id, Name; public UserPolicy Policy; }
+        [Serializable] private sealed class AuthenticationResponse { public ServerUser User; public string AccessToken, ServerId; }
         [Serializable] private sealed class PublicUsersResponse { public EmbyPublicUser[] Items; }
         [Serializable] private sealed class PlaybackInfoResponse { public EmbyMediaSource[] MediaSources; public string PlaySessionId, ErrorCode; }
         [Serializable] private sealed class DirectPlayProfile { public string Type = "Video"; }
@@ -56,6 +57,11 @@ namespace VRPlayer
             public bool IsPaused, CanSeek = true;
             public int PlaylistIndex, PlaylistLength = 1;
             public double PlaybackRate = 1;
+        }
+
+        private sealed class PermissionException : InvalidOperationException
+        {
+            public PermissionException() : base("Emby 账户没有访问或播放权限") { }
         }
 
         public EmbyClient(string deviceId = null)
@@ -98,6 +104,18 @@ namespace VRPlayer
 
         public async Task<EmbyItemsResult> GetViews(EmbyAccount account, CancellationToken token = default)
             => await SendAccount(account, UserPath(account) + "/Views?Fields=" + Escape(Fields), "GET", null, token, ParseItems);
+
+        internal async Task<bool> IsAdministrator(EmbyAccount account, CancellationToken token)
+            => (await SendAccount(account, UserPath(account), "GET", null, token, Parse<ServerUser>))?.Policy?.IsAdministrator == true;
+
+        internal async Task ScanLibraryFiles(EmbyAccount account, string libraryId, CancellationToken token)
+        {
+            RequireId(libraryId);
+            // Match the web client's file scan parameters for the selected library root.
+            string path = "/Items/" + Escape(libraryId) + "/Refresh?Recursive=true&ImageRefreshMode=Default&MetadataRefreshMode=Default&ReplaceAllImages=false&ReplaceAllMetadata=false";
+            try { await SendAccount(account, path, "POST", null, token); }
+            catch (PermissionException) { throw new InvalidOperationException("Emby 账户没有扫描此媒体库的权限"); }
+        }
 
         public async Task<EmbyItemsResult> GetResume(EmbyAccount account, CancellationToken token = default)
             => await SendAccount(account, UserPath(account) + "/Items/Resume?Limit=" + PageSize +
@@ -467,7 +485,7 @@ namespace VRPlayer
                 "Emby 演员资料暂不可用", "Emby 分类标识无效", "Emby 媒体列表未能完整加载，请重试",
                 "Emby 无法提供原始视频，请检查账户播放权限", "Emby 未提供可直接播放的原始文件", "Emby 播放会话无效",
                 "Emby 返回的数据无法识别，请重试", "Emby 返回的内容过大，请缩小媒体库后重试",
-                "Emby 账户没有访问或播放权限", "Emby 媒体或服务器接口已不存在", "Emby 服务器暂时不可用，请稍后重试",
+                "Emby 账户没有访问或播放权限", "Emby 账户没有扫描此媒体库的权限", "Emby 媒体或服务器接口已不存在", "Emby 服务器暂时不可用，请稍后重试",
                 "无法连接 Emby，请检查地址和网络后重试", "Emby 账户保存失败，请检查设备存储后重试",
                 "请输入不含账户信息和查询参数的 HTTP 或 HTTPS 服务器地址"
             };
@@ -537,7 +555,7 @@ namespace VRPlayer
                 token.ThrowIfCancellationRequested();
                 if (download.Overflowed) throw new InvalidOperationException("Emby 返回的内容过大，请缩小媒体库后重试");
                 if (request.responseCode == 401) throw new EmbyAuthenticationException();
-                if (request.responseCode == 403) throw new InvalidOperationException("Emby 账户没有访问或播放权限");
+                if (request.responseCode == 403) throw new PermissionException();
                 if (request.responseCode == 404) throw new InvalidOperationException("Emby 媒体或服务器接口已不存在");
                 if (request.result != UnityWebRequest.Result.Success)
                     throw new InvalidOperationException(request.responseCode >= 500 ? "Emby 服务器暂时不可用，请稍后重试" : "无法连接 Emby，请检查地址和网络后重试");
