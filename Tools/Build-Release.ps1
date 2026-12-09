@@ -66,6 +66,22 @@ try {
         $records=Join-Path $root "Docs/Validation/release/$runId"
         $null=New-Item -ItemType Directory -Path $records -Force
         $tests=Join-Path $records 'editmode-results.xml'
+        # License inventory reads Unity/PICO packages from the resolved project cache.
+        # A fresh runner checkout must resolve them before native build audits licenses.
+        $packageCache=Join-Path $root 'Library/PackageCache'
+        $licensePackages=@('com.unity.inputsystem','com.unity.xr.interaction.toolkit','com.unity.xr.core-utils',
+            'com.unity.xr.management','com.unity.ugui','com.unity.xr.picoxr')
+        $unresolved=@($licensePackages | Where-Object {
+            @(Get-ChildItem -LiteralPath $packageCache -Directory -Filter ($_+'@*') -ErrorAction SilentlyContinue).Count -ne 1
+        })
+        if($unresolved.Count){
+            Write-Output 'Resolving Unity packages for release license auditing'
+            Invoke-UnityTask @('-batchmode','-nographics','-quit','-projectPath',$root,'-buildTarget','Android','-logFile',(Join-Path $records 'resolve-packages.log'))
+            $unresolved=@($licensePackages | Where-Object {
+                @(Get-ChildItem -LiteralPath $packageCache -Directory -Filter ($_+'@*') -ErrorAction SilentlyContinue).Count -ne 1
+            })
+            if($unresolved.Count){throw ('Unity license packages unresolved or ambiguous: '+($unresolved -join ', '))}
+        }
         & (Join-Path $PSScriptRoot 'Build-Native.ps1') -UnityEditor $UnityEditor
         & $python (Join-Path $PSScriptRoot 'Test-ReleaseVerification.py')
         if($LASTEXITCODE -ne 0){throw 'Release verification regressions failed'}

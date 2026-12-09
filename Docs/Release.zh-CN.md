@@ -14,7 +14,7 @@
 
 密码只通过环境传递，不能填写在脚本、命令参数、版本控制文件或日志中。也可提供 `ANDROID_KEYSTORE_BASE64` 并省略 `-KeystorePath`。`-Stage All` 顺序执行构建与签名。Unity 安装路径不同时传入 `-UnityEditor <Editor目录>`。
 
-Build 阶段重建 LGPL 音频库／Java AAR／ARM64 GLES 插件，生成完整对应源码 ZIP、第三方许可清单和离线政策，运行发布工具回归、原生 JUnit 和完整 `VRPlayer.Tests` EditMode 套件，再以 ARM64／IL2CPP Release／GLES3 构建非 Development Player。音频库构建需要 Git for Windows；首次下载的上游源码按固定 SHA-256 验证。中间 APK 使用开发签名，仅保存在忽略的 `Builds/.release-staging/`，不得分发。
+Build 阶段在全新检出缺少 Unity 包缓存时先解析项目依赖，然后重建 LGPL 音频库／Java AAR／ARM64 GLES 插件，生成完整对应源码 ZIP、第三方许可清单和离线政策，运行发布工具回归、原生 JUnit 和完整 `VRPlayer.Tests` EditMode 套件，再以 ARM64／IL2CPP Release／GLES3 构建非 Development Player。音频库构建需要 Git for Windows；首次下载的上游源码按固定 SHA-256 验证。中间 APK 使用开发签名，仅保存在忽略的 `Builds/.release-staging/`，不得分发。
 
 EditMode 套件包含实际图像渲染断言，因此测试使用本机 Direct3D 11 图形设备，不启用 `-nographics`；不跳过这些测试。Android Player 编译仍使用无图形批处理模式。
 
