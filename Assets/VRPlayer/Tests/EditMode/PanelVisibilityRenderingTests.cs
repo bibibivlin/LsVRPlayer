@@ -1,11 +1,93 @@
+using System.IO;
+using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.XR;
 using UnityEngine.UI;
+using UnityEngine.XR;
 
 namespace VRPlayer.Tests
 {
     public sealed class PanelVisibilityRenderingTests
     {
+        [Test]
+        public void ColdStartPanelMatchesReopenedPoseAfterHeadTrackingArrives()
+        {
+            var head = new GameObject("Startup camera", typeof(Camera));
+            var owner = new GameObject("Startup panel test");
+            owner.SetActive(false);
+            const string inputUpdatesInEditMode = "RUN_PLAYER_UPDATES_IN_EDIT_MODE";
+            var inputSettings = InputSystem.settings;
+            var isFeatureEnabled = typeof(InputSettings).GetMethod("IsFeatureEnabled", BindingFlags.Instance | BindingFlags.NonPublic);
+            bool updatesWereEnabled = (bool)isFeatureEnabled.Invoke(inputSettings, new object[] { inputUpdatesInEditMode });
+            var hmd = InputSystem.AddDevice<XRHMD>("VRPlayerStartupHmd");
+            using var tracking = new InputAction(binding: hmd.trackingState.path, expectedControlType: "Integer");
+            var driver = head.AddComponent<TrackedPoseDriver>();
+            driver.trackingStateInput = new InputActionProperty(tracking);
+            var path = Path.Combine(Path.GetTempPath(), "VRPlayer-startup-" + System.Guid.NewGuid() + ".json");
+            var store = new PlayerStore(path);
+            store.Settings.mainPanelDistance = 3.25f;
+            var app = owner.AddComponent<PlayerApp>();
+            typeof(PlayerApp).GetProperty("Store").SetValue(app, store);
+            var ui = owner.AddComponent<PlayerUI>();
+            var lateUpdate = typeof(PlayerUI).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic);
+
+            try
+            {
+                // Run input actions while the EditMode test feeds tracking samples.
+                inputSettings.SetInternalFeatureFlag(inputUpdatesInEditMode, true);
+                tracking.Enable();
+                head.transform.position = new Vector3(0, 1.6f, 0);
+                ui.Initialize(app, head.GetComponent<Camera>(), anchorUntilTracked: true);
+                var panel = ui.Canvas.transform;
+
+                InputSystem.QueueDeltaStateEvent(hmd.trackingState, (int)InputTrackingState.Rotation);
+                InputSystem.Update();
+                Assert.That(tracking.ReadValue<int>(), Is.EqualTo((int)InputTrackingState.Rotation));
+                lateUpdate.Invoke(ui, null);
+                var position = new Vector3(1, 1.05f, -0.2f);
+                var rotation = Quaternion.Euler(15, 42, -4);
+                head.transform.SetPositionAndRotation(position, rotation);
+                var expectedPosition = position + rotation * new Vector3(0, -0.05f, 3.25f);
+                Assert.That(ui.Visible, Is.True);
+                Assert.That(Vector3.Distance(panel.position, expectedPosition), Is.LessThan(0.001f));
+                Assert.That(Quaternion.Angle(panel.rotation, rotation), Is.LessThan(0.01f));
+
+                InputSystem.QueueDeltaStateEvent(hmd.trackingState, (int)(InputTrackingState.Position | InputTrackingState.Rotation));
+                InputSystem.Update();
+                head.transform.SetPositionAndRotation(position, rotation);
+                lateUpdate.Invoke(ui, null);
+                var startupPosition = panel.position;
+                var startupRotation = panel.rotation;
+                Assert.That(Vector3.Distance(startupPosition, expectedPosition), Is.LessThan(0.001f));
+                Assert.That(Quaternion.Angle(startupRotation, rotation), Is.LessThan(0.01f));
+
+                head.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                lateUpdate.Invoke(ui, null);
+                Assert.That(panel.position, Is.EqualTo(startupPosition));
+                Assert.That(panel.rotation, Is.EqualTo(startupRotation));
+
+                head.transform.SetPositionAndRotation(position, rotation);
+                ui.Hide();
+                ui.Show();
+                Assert.That(Vector3.Distance(panel.position, startupPosition), Is.LessThan(0.001f));
+                Assert.That(Quaternion.Angle(panel.rotation, startupRotation), Is.LessThan(0.01f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(ui.Canvas?.gameObject);
+                Object.DestroyImmediate(ui.Quick?.Canvas.gameObject);
+                var hud = (RectTransform)typeof(PlayerUI).GetField("transportRoot", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ui);
+                Object.DestroyImmediate(hud?.gameObject);
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(head);
+                InputSystem.RemoveDevice(hmd);
+                inputSettings.SetInternalFeatureFlag(inputUpdatesInEditMode, updatesWereEnabled);
+                File.Delete(path);
+            }
+        }
+
         [TestCase("surface",false)][TestCase("image",false)][TestCase("artwork",false)][TestCase("text",false)]
         [TestCase("surface",true)][TestCase("image",true)][TestCase("artwork",true)][TestCase("text",true)]
         [TestCase("pointer",false)][TestCase("pointer",true)]
