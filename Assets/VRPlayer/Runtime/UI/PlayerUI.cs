@@ -5,7 +5,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using TMPro;
 using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.XR;
 using UnityEngine.UI;
+using UnityEngine.XR;
 
 using L = VRPlayer.Localization;
 
@@ -21,6 +24,7 @@ namespace VRPlayer
         public int SurfaceRevision{get;private set;}
         public float LastInteraction{get;set;}
         private PlayerApp app;private Camera head;
+        private InputAction initialHeadTracking;
         private RectTransform content,keyboard,subtitleNavigation;
         private readonly List<Button> subtitleTabs=new List<Button>();
         private ListScrollRect infoScroll;private RectTransform infoBody;private PlaybackInfoUI infoCards;
@@ -81,7 +85,7 @@ namespace VRPlayer
         public bool KeyboardVisible=>keyboard!=null&&keyboard.gameObject.activeSelf;
         public EmbyBrowserUI.WallSnapshot EmbyWall=>embyBrowser?.WallDiagnostics;
 #endif
-        public void Initialize(PlayerApp owner,Camera camera)
+        public void Initialize(PlayerApp owner,Camera camera,bool anchorUntilTracked=false)
         {
             app=owner;head=camera;
             L.SetLanguage(app.Store.Settings.language);
@@ -112,6 +116,12 @@ namespace VRPlayer
             UiFactory.Box(transportRoot,"Backdrop",0,0,1200,120,UiFactory.Background);transportLabel=UiFactory.Label(transportRoot,"",20,0,1160,120,26);transportLabel.textWrappingMode=TextWrappingModes.Normal;hud.SetActive(false);
             Quick=gameObject.AddComponent<QuickControlsUI>();Quick.Initialize(this,app,head);
             embyBrowser=gameObject.AddComponent<EmbyBrowserUI>();embyBrowser.Initialize(app,ShowKeyboard,CloseKeyboard,()=>SurfaceRevision++);
+            if (anchorUntilTracked)
+            {
+                initialHeadTracking = head.GetComponent<TrackedPoseDriver>()?.trackingStateInput.action;
+                if (initialHeadTracking != null)
+                    Canvas.transform.SetParent(head.transform, true);
+            }
             app.Changed+=OnAppChanged;app.DiscoveryChanged+=RefreshFileRows;RefreshNavigationLabels();Draw();Show();
         }
         private void RefreshNavigationLabels()
@@ -225,7 +235,36 @@ namespace VRPlayer
             if(Visible&&modal==""&&app.Store.Settings.autoHide&&snapshot!=null&&snapshot.playing&&!keyboard.gameObject.activeSelf&&Time.unscaledTime-LastInteraction>18)Hide();
         }
         private static string Clock(long milliseconds){var duration=TimeSpan.FromMilliseconds(Math.Max(0,milliseconds));return duration.TotalHours>=1?$"{(int)duration.TotalHours}:{duration.Minutes:00}:{duration.Seconds:00}":$"{duration.Minutes:00}:{duration.Seconds:00}";}
-        public void Show(){if(Canvas==null)return;bool opening=!Visible;Quick?.Hide();SurfaceRevision++;Canvas.gameObject.SetActive(true);if(opening)Draw();LastInteraction=Time.unscaledTime;Canvas.transform.position=head.transform.position+head.transform.rotation*new Vector3(0,-.05f,app.Store.Settings.mainPanelDistance);Canvas.transform.rotation=head.transform.rotation;if(opening&&CanDiscover&&app.Source==FileSource.Smb)app.StartDiscovery();}
+        private void LateUpdate()
+        {
+            const InputTrackingState fullPose = InputTrackingState.Position | InputTrackingState.Rotation;
+            if (initialHeadTracking == null || !app.HasFocus ||
+                ((InputTrackingState)initialHeadTracking.ReadValue<int>() & fullPose) != fullPose)
+                return;
+
+            // Refresh the world-space pose after detaching from the tracked camera.
+            Canvas.transform.SetParent(null, true);
+            PlaceMainPanel();
+            initialHeadTracking = null;
+        }
+        private void PlaceMainPanel()
+        {
+            var pose = head.transform;
+            var offset = new Vector3(0, -.05f, app.Store.Settings.mainPanelDistance);
+            Canvas.transform.SetPositionAndRotation(pose.position + pose.rotation * offset, pose.rotation);
+        }
+        public void Show()
+        {
+            if (Canvas == null) return;
+            bool opening = !Visible;
+            Quick?.Hide();
+            SurfaceRevision++;
+            Canvas.gameObject.SetActive(true);
+            if (opening) Draw();
+            LastInteraction = Time.unscaledTime;
+            PlaceMainPanel();
+            if (opening && CanDiscover && app.Source == FileSource.Smb) app.StartDiscovery();
+        }
         public void MoveMainPanel(float delta){if(Visible)Canvas.transform.position+=Canvas.transform.forward*delta;}
         public void ScaleMainPanel(float scale){if(Canvas!=null)Canvas.transform.localScale=Vector3.one*(.00145f*scale);}
         public void Hide(){if(privacyGate)return;CancelPermissionNotice();CloseKeyboard();CancelSmbConnection();app.StopDiscovery();embyBrowser?.Suspend();Quick?.Hide();seekGesture?.Cancel();if(Canvas!=null)Canvas.gameObject.SetActive(false);SurfaceRevision++;app?.Store?.Save();}

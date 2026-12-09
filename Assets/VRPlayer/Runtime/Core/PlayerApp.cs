@@ -91,7 +91,12 @@ namespace VRPlayer
             Presenter=new GameObject("Video Presenter").AddComponent<VideoPresenter>();Presenter.Initialize(headCamera);
             Presenter.BackgroundSettings=Store.Settings.background;
             Presenter.ComfortSettings=Store.Settings.cinemaComfort;
-            UI=gameObject.AddComponent<PlayerUI>();UI.Initialize(this,headCamera);
+            UI=gameObject.AddComponent<PlayerUI>();
+#if UNITY_ANDROID && !UNITY_EDITOR
+            UI.Initialize(this,headCamera,anchorUntilTracked:true);
+#else
+            UI.Initialize(this,headCamera);
+#endif
             if(GetComponent<UnityEngine.EventSystems.EventSystem>()==null)gameObject.AddComponent<UnityEngine.EventSystems.EventSystem>();
             var input=gameObject.AddComponent<VrUiInput>();input.Initialize(this,headCamera,UI.Canvas);
             CreateCaption();
